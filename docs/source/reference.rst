@@ -38,6 +38,10 @@ Systematics
    sbm.systematics.hwp_synchronous_gain
    sbm.systematics.hwp_angle_error
    sbm.systematics.polarization_angle
+   sbm.systematics.polarization_efficiency
+   sbm.systematics.nonlinear_response
+   sbm.systematics.filter_response
+   sbm.systematics.scan_delay
    sbm.systematics.beam
    sbm.systematics.systematic
 
@@ -64,6 +68,15 @@ Beam convolution
    sbm.beam.elliptical
    sbm.sky.second_order_maps
    sbm.sky.spin_derivatives
+
+Frequency bands
+---------------
+
+.. autosummary::
+   :toctree: generated/
+
+   sbm.bandpass.band_average
+   sbm.bandpass.effective_polarization_angle
 
 Spectra and forecasts
 ---------------------

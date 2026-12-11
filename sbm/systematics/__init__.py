@@ -21,7 +21,8 @@ The modules follow the path of the signal through the instrument:
   :func:`hwp_synchronous_gain`, :func:`hwp_angle_error`, :func:`hwp_ip`,
   :func:`hwp_mueller`;
 * :mod:`~sbm.systematics.detector`: :func:`diff_gain`, :func:`bandpass_mismatch`,
-  :func:`polarization_angle`.
+  :func:`polarization_angle`, :func:`polarization_efficiency`,
+  :func:`nonlinear_response`, :func:`filter_response`, :func:`scan_delay`.
 
 To add a systematic, write its perturbation as spin components in the module of
 the stage where it acts, declare it with :func:`systematic` (the kind of data
@@ -43,7 +44,15 @@ from .hwp import (
     hwp_synchronous_gain,
     hwp_synchronous_signal,
 )
-from .detector import bandpass_mismatch, diff_gain, polarization_angle
+from .detector import (
+    bandpass_mismatch,
+    diff_gain,
+    filter_response,
+    nonlinear_response,
+    polarization_angle,
+    polarization_efficiency,
+    scan_delay,
+)
 
 __all__ = [
     "ALL",
@@ -54,13 +63,17 @@ __all__ = [
     "beam",
     "diff_gain",
     "diff_pointing",
+    "filter_response",
     "hwp_angle_error",
     "hwp_ip",
     "hwp_mueller",
     "hwp_synchronous_gain",
     "hwp_synchronous_signal",
     "hwp_wedge",
+    "nonlinear_response",
     "polarization_angle",
+    "polarization_efficiency",
+    "scan_delay",
     "sky_signal",
     "systematic",
 ]

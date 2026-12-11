@@ -106,3 +106,68 @@ def test_gains_of_periods_of_observation():
         basis,
     )
     np.testing.assert_allclose(by_period.solution, by_weight.solution, atol=1e-12)
+
+
+def test_delay_along_a_scan_whose_velocity_changes():
+    # the velocity of the scan, in the frame of the detector, and the rate of the
+    # crossing angle change from sample to sample: weights v cos(chi), v sin(chi)
+    # and the rate, with the models of the unit velocities and of the unit rate
+    real = RealSky(NSIDE, seed=10)
+    sky, basis = real.sky(), Basis.iqu(hwp=True)
+    samples = random_samples(NSIDE, 60, seed=11)
+    pixels, psi, phi = samples
+    rng = np.random.default_rng(12)
+    speed = 0.02 * (1 + 0.5 * rng.uniform(-1, 1, pixels.size))
+    direction = 0.7 + rng.uniform(-1, 1, pixels.size)
+    psi_rate = 0.3 * rng.standard_normal(pixels.size)
+    tau, f_hwp = 5e-3, 1.3
+
+    def pole(f):
+        return 1.0 / (1.0 + 2j * np.pi * f * tau)
+
+    # the envelope z = P e^{-2i (psi - xi)} on the carrier e^{-4i phi}, at -4 f_hwp:
+    # H (z - tau_c dz/dt) with tau_c = tau H for a single pole; I - tau dI/dt
+    alpha = psi + direction
+    vx, vy = speed * np.cos(alpha), speed * np.sin(alpha)
+
+    def rate(s):
+        return vx * real.d[s, "x"][pixels] + vy * real.d[s, "y"][pixels]
+
+    h_c = pole(-4 * f_hwp)
+    factor = np.exp(-2j * (psi - XI))
+    z = (real.x["Q"][pixels] + 1j * real.x["U"][pixels]) * factor
+    dz = (rate("Q") + 1j * rate("U")) * factor - 2j * psi_rate * z
+    tod = (real.x["I"][pixels] - tau * rate("I")) + np.real(
+        h_c * (z - tau * h_c * dz) * np.exp(-4j * phi)
+    )
+
+    base = sy.sky_signal(sky, hwp=True, pol_angle_rad=XI)
+    response = base + sy.filter_response(base, pole, f_hwp)
+
+    def unit(speed, direction, rate):
+        return sy.scan_delay(
+            sky, pole, f_hwp, speed, direction, rate, hwp=True, pol_angle_rad=XI
+        )
+
+    terms = [
+        (speed * np.cos(direction), unit(1.0, 0.0, 0.0)),
+        (speed * np.sin(direction), unit(1.0, np.pi / 2, 0.0)),
+        (psi_rate, unit(0.0, 0.0, 1.0)),
+    ]
+    couples = couples_of([response] + [m for _, m in terms], basis)
+    hm = HMaps.from_samples(NSIDE, *samples, couples=couples)
+    data = [(hm, response)] + [
+        (HMaps.from_samples(NSIDE, *samples, couples=couples, weights=w), m)
+        for w, m in terms
+    ]
+    exact = map_make(data, basis)
+    assert_solution(exact, tod, samples, basis, real.npix)
+    # the mean velocity and rate in the frame of the detector leave a residual
+    mean = response + sy.scan_delay(
+        sky, pole, f_hwp, 0.02, 0.7, 0.0, hwp=True, pol_angle_rad=XI
+    )
+    approximate = map_make((hm, mean), basis)
+    ideal = map_make((hm, response), basis)
+    change = np.max(np.abs(exact.component(2, 4) - ideal.component(2, 4)))
+    error = np.max(np.abs(approximate.component(2, 4) - exact.component(2, 4)))
+    assert change > 0 and error > 0.02 * change

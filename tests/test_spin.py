@@ -121,6 +121,8 @@ UNCHECKED = {
     # of the HWP harmonic, which do not change the spin weight n)
     "hwp_synchronous_gain",
     "hwp_angle_error",
+    "nonlinear_response",
+    "filter_response",
 }
 
 
