@@ -47,7 +47,9 @@ systematics are added with :meth:`sbm.Basis.extend`:
 
 The pixels that cannot be solved are ``NaN``. With several detectors, pass a
 list of ``(HMaps, SignalModel)``: their systems, weighted by the hit counts,
-are summed before solving.
+are summed before solving. Detectors with different polarization angles are
+given in the frame of their polarizers (:doc:`systematics`, "Several
+detectors").
 
 Noise and forecasts
 -------------------

@@ -28,3 +28,37 @@ the former finite differences, use ducc0).
 The h-maps must hold every couple between the basis and the components of the
 model; :func:`.map_make` names the missing ones. For instance the second-order
 diff pointing with the templates :math:`(1,0), (3,0)` needs :math:`n` up to 7.
+
+Several detectors
+-----------------
+
+:func:`.map_make` takes one ``(HMaps, SignalModel)`` per detector and sums their
+systems. The amplitudes of the basis must then mean the same for every
+detector: detectors with different polarization angles are given in the frame
+of their own polarizer, with :meth:`.HMaps.rotate` and
+:func:`sbm.conventions.polarizer_frame_angle`, and models with
+``pol_angle_rad = 0``::
+
+    data = [
+        (hm.rotate(cv.polarizer_frame_angle(xi, hwp=True)), sy.sky_signal(sky, hwp=True))
+        for hm, xi in zip(hmaps, pol_angles)
+    ]
+    result = sbm.map_make(data, sbm.Basis.iqu(hwp=True))
+
+Two models with different ``pol_angle_rad`` on h-maps of the same frame would
+be summed with different phases of the polarization (for an orthogonal pair
+with the same pointing they cancel). In the frame of the polarizer the
+directions measured from the reference axis of the focal plane change by the
+same angle, and the phases of the HWP harmonics keep their dependence on the
+polarization angle.
+
+Signals that change with time
+-----------------------------
+
+Data of the form ``w(t) d``, a quantity of each sample times a signal model,
+are projected with weighted orientation functions,
+``HMaps.from_samples(..., weights=w)``, given to :func:`.map_make` as one more
+pair of the detector; they enter only its right-hand side. This holds without
+approximation for a gain that drifts, that differs between periods of
+observation or that follows the phase of the spin of a satellite
+(``w = g(t) - 1`` with the model of the detector).

@@ -179,9 +179,37 @@ def phase_factor(angle_rad):
     return np.exp(SYNTHESIS_SIGN * 1j * angle_rad)
 
 
+def hwp_harmonic_frequency(m: int, hwp_frequency_hz: float) -> float:
+    """Frequency of the component ``(n, m)`` for a HWP turning at the constant
+    frequency ``hwp_frequency_hz`` (``phi = 2 pi f t``), for a fixed crossing
+    angle: the frequency ``f`` of its factor ``exp(2 pi i f t)``,
+    ``SYNTHESIS_SIGN m hwp_frequency_hz``."""
+    return SYNTHESIS_SIGN * m * hwp_frequency_hz
+
+
+def phase_rate(k: int, rate_rad_s: float) -> complex:
+    """Rate of change of :func:`synthesis_phase` over itself when the angle of
+    its harmonic ``k`` (``psi`` for ``n``, ``phi`` for ``m``) changes at
+    ``rate_rad_s``: ``SYNTHESIS_SIGN i k rate_rad_s``."""
+    return SYNTHESIS_SIGN * 1j * k * rate_rad_s
+
+
 def litebird_sim_angle(psi):
     """The crossing angle of litebird_sim and Falcons.jl, ``psi'``, of SBM's ``psi``."""
     return -SYNTHESIS_SIGN * psi
+
+
+def polarizer_frame_angle(pol_angle_rad, hwp: bool):
+    """The angle to add to ``psi`` to get the crossing angle of the polarizer of a
+    detector of polarization angle ``pol_angle_rad`` (``xi``, measured from the
+    reference axis of the focal plane in the sense of ``psi``).
+
+    Without HWP the detector sees the polarization at ``psi + xi``; behind a HWP
+    at ``2 phi - xi + psi``, i.e. at the angle of an ideal detector of crossing
+    angle ``psi - xi``. With the crossing angle of its polarizer the ideal signal
+    of the detector is ``P / 2`` at the couple of the polarization without any
+    phase (see :meth:`sbm.HMaps.rotate`)."""
+    return -pol_angle_rad if hwp else pol_angle_rad
 
 
 def litebird_sim_couple(n: int, m: int) -> Couple:

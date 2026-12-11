@@ -126,12 +126,14 @@ def test_every_systematic_builds_components_with_spin_weights(monkeypatch):
 
     def recording(self, components):
         # the outermost registered function of sbm.systematics in the call stack
-        # (abs_pointing and hwp_wedge build their models in a shared helper)
+        # (abs_pointing and hwp_wedge build their models in a shared helper, and
+        # the sums and products of models are built in sbm.signal_model)
         owner, frame = None, sys._getframe(1)
-        while frame is not None and frame.f_globals.get("__name__", "").startswith(
-            "sbm.systematics"
-        ):
-            if frame.f_code.co_name in names:
+        while frame is not None:
+            module = frame.f_globals.get("__name__", "")
+            if not module.startswith("sbm."):
+                break
+            if module.startswith("sbm.systematics") and frame.f_code.co_name in names:
                 owner = frame.f_code.co_name
             frame = frame.f_back
         if owner is not None:

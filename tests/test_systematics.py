@@ -327,6 +327,23 @@ def test_model_matches_tod(case):
         assert_matches_tod(model, data, samples, basis)
 
 
+@pytest.mark.parametrize("case", CASES, ids=str)
+def test_model_is_the_tod_sample_by_sample(case):
+    # The model is the expansion of the TOD in the angles: summed with the
+    # factors of the convention it gives the TOD of every sample, whatever the
+    # scan and the map-maker.
+    model, tod = case.build()
+    pixels, psi, phi = random_samples(NSIDE, 12, seed=17)
+    components = {couple: model.component(*couple) for couple in model.couples}
+    data = tod(pixels, psi, phi)
+    np.testing.assert_allclose(
+        tod_from_components(components, pixels, psi, phi),
+        data,
+        rtol=1e-9,
+        atol=1e-9 * np.max(np.abs(data)),
+    )
+
+
 @pytest.mark.parametrize("case", [c for c in CASES if not c.hwp], ids=str)
 def test_models_without_hwp_have_no_hwp_harmonic(case):
     model, _ = case.build()
