@@ -139,3 +139,40 @@ def test_models_with_different_angles_on_the_same_h_maps_are_not_summed():
         basis,
     )
     np.testing.assert_allclose(right.component(2, 4), np.asarray(sky.p), atol=1e-12)
+
+
+def _pair_solution(models, hm, xi, basis):
+    frames = [hm.rotate(cv.polarizer_frame_angle(a, True)) for a in (xi, xi + np.pi / 2)]
+    return map_make(list(zip(frames, models)), basis).component(2, 4)
+
+
+def test_an_orthogonal_pair_cancels_the_unpolarized_4f_signal_only():
+    # Two orthogonal detectors with the same pointing behind a HWP. A 4f signal
+    # with the same phase for both (unpolarized) leaks into the polarization of
+    # each with opposite signs and cancels; a polarized one, seen with opposite
+    # signs, does not. The models are written in the frame of each polarizer,
+    # where the phases of the HWP harmonics keep their dependence on xi.
+    sky = RealSky(NSIDE, seed=7).sky()
+    basis, xi = Basis.iqu(hwp=True), 0.2
+    samples = random_samples(NSIDE, 8, seed=8)
+    base = sy.sky_signal(sky, hwp=True)
+    hm = HMaps.from_samples(NSIDE, *samples, couples=couples_of(
+        base + sy.hwp_synchronous_signal(sky.npix, {4: 1.0}), basis))
+    clean = _pair_solution([base, base], hm, xi, basis)
+
+    def leak(kind):
+        models = [
+            base + sy.hwp_synchronous_signal(sky.npix, **{kind: {4: 0.3 * np.exp(0.5j)}},
+                                             pol_angle_rad=a)
+            for a in (xi, xi + np.pi / 2)
+        ]
+        single = map_make((hm.rotate(cv.polarizer_frame_angle(xi, True)), models[0]), basis)
+        return (
+            np.max(np.abs(_pair_solution(models, hm, xi, basis) - clean)),
+            np.max(np.abs(single.component(2, 4) - np.asarray(sky.p))),
+        )
+
+    pair, single = leak("unpolarized")
+    assert single > 1e-2 and pair < 1e-12
+    pair, single = leak("polarized")
+    assert single > 1e-2 and pair > 1e-2

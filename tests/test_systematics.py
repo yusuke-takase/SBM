@@ -23,6 +23,7 @@ from sbm import systematics as sy
 from sbm.basis import Basis
 from sbm.hmaps import HMaps
 from sbm.map_making import map_make
+from sbm.signal_model import SignalModel
 from sbm.testing import RealSky, assert_matches_tod, random_samples, tod_from_components
 
 from .test_hwp_convolution import (
@@ -56,18 +57,24 @@ def lbs_rotation(angle):
     return np.array([[1, 0, 0, 0], [0, c, s, 0], [0, -s, c, 0], [0, 0, 0, 1]])
 
 
-def lbs_mueller_tod(real, pixels, psi, phi, harmonics, pol_angle=0.0):
+def lbs_mueller_tod(
+    real, pixels, psi, phi, harmonics, pol_angle=0.0, pre=None, post=None, detector=None
+):
     """litebird_sim's chain det R(chi)^T M(chi) R(chi) R(psi) S, with chi = phi and
-    det = (1, cos 2 pol_angle, sin 2 pol_angle, 0)."""
-    detector = np.array([1.0, np.cos(2 * pol_angle), np.sin(2 * pol_angle), 0.0])
+    det = (1, cos 2 pol_angle, sin 2 pol_angle, 0); with fixed matrices,
+    det post R(chi)^T M(chi) R(chi) pre R(psi) S."""
+    if detector is None:
+        detector = np.array([1.0, np.cos(2 * pol_angle), np.sin(2 * pol_angle), 0.0])
+    pre = np.eye(4) if pre is None else pre
+    post = np.eye(4) if post is None else post
     out = np.empty(pixels.size)
     for j, (p, a, b) in enumerate(zip(pixels, psi, phi)):
         mueller = np.zeros((4, 4))
         for k, m_k in harmonics.items():
             mueller += np.real(m_k) if k == 0 else 2 * np.real(m_k * np.exp(1j * k * b))
         stokes = np.array([real.x["I"][p], real.x["Q"][p], real.x["U"][p], 0.0])
-        chain = lbs_rotation(b).T @ mueller @ lbs_rotation(b) @ lbs_rotation(a)
-        out[j] = detector @ chain @ stokes
+        chain = lbs_rotation(b).T @ mueller @ lbs_rotation(b) @ pre @ lbs_rotation(a)
+        out[j] = detector @ post @ chain @ stokes
     return out
 
 
@@ -75,6 +82,19 @@ def lbs_polarizer_tod(real, pixels, angle):
     """Detector seeing the polarization at litebird_sim's angle ``angle``."""
     i, q, u = (real.x[s][pixels] for s in "IQU")
     return i + q * np.cos(2 * angle) + u * np.sin(2 * angle)
+
+
+def lbs_polarization_tod(real, pixels, angle):
+    """The polarized part of :func:`lbs_polarizer_tod`."""
+    q, u = real.x["Q"][pixels], real.x["U"][pixels]
+    return q * np.cos(2 * angle) + u * np.sin(2 * angle)
+
+
+def harmonics_tod(phi, harmonics, shift=0.0):
+    """``sum_k A_k cos(k phi + theta_k + shift)`` for ``{k: A_k e^{i theta_k}}``."""
+    return sum(
+        abs(a) * np.cos(k * phi + np.angle(a) + shift) for k, a in harmonics.items()
+    )
 
 
 # --------------------------------------------------------------------- #
@@ -256,6 +276,96 @@ def cases():
         lambda px, ps, ph: lbs_mueller_tod(real, px, ps, ph, harmonics, xi),
     )
 
+    # ----------------------------------------------------------------- #
+    # HWP-synchronous signal, seen by a detector at the polarization angle xi
+    npix = real.npix
+    unpolarized = {0: 0.4, 2: 0.3 * np.exp(0.5j), 4: 0.2 * np.exp(-1.1j)}
+    polarized = {2: 0.25 * np.exp(0.9j), 4: 0.1 * np.exp(0.2j), -1: 0.05 * np.exp(1.3j)}
+    single_hwp_xi = sy.sky_signal(sky, hwp=True, pol_angle_rad=xi)
+    hwpss = sy.hwp_synchronous_signal(npix, unpolarized, polarized, pol_angle_rad=xi)
+
+    def hwpss_tod(ph):
+        return harmonics_tod(ph, unpolarized) + harmonics_tod(ph, polarized, -2 * xi)
+
+    def linear_tod(px, ps, ph):  # the sky and the HWP-synchronous signal
+        return lbs_polarizer_tod(real, px, 2 * ph - xi + ps) + hwpss_tod(ph)
+
+    linear = single_hwp_xi + hwpss
+    add(sy.hwp_synchronous_signal, "hwp_synchronous_signal", True, linear, linear_tod)
+
+    # gain synchronous with the HWP
+    gains = {0: 0.01, 1: 0.02 * np.exp(0.3j), 2: 0.03 * np.exp(-0.7j), 4: 0.015 * np.exp(1.1j)}
+    add(
+        sy.hwp_synchronous_gain,
+        "hwp_synchronous_gain",
+        True,
+        single_hwp + sy.hwp_synchronous_gain(single_hwp, gains),
+        lambda px, ps, ph: (1 + harmonics_tod(ph, gains)) * real.detector(px, ps, ph),
+    )
+
+    # error of the HWP angle: the data are those at the true angle phi + epsilon(phi)
+    angle_error = {0: 0.02, 1: 0.03 * np.exp(0.4j), 3: 0.01 * np.exp(-0.9j)}
+    eps_ip, phase_ip = 2e-3, 0.8
+    with_ip = linear + sy.hwp_ip(sky, eps_ip, phase_ip)
+
+    def with_ip_tod(px, ps, ph):
+        return linear_tod(px, ps, ph) + eps_ip * real.x["I"][px] * np.cos(
+            4 * ph + phase_ip
+        )
+
+    add(
+        sy.hwp_angle_error,
+        "hwp_angle_error",
+        True,
+        with_ip + sy.hwp_angle_error(with_ip, angle_error),
+        lambda px, ps, ph: with_ip_tod(px, ps, ph + harmonics_tod(ph, angle_error)),
+    )
+    # the mean over a Gaussian jitter of the angle: each harmonic k of the HWP
+    # angle is multiplied by exp(-k^2 sigma^2 / 2)
+    sigma = 0.05
+
+    def damped(harmonics):
+        return {k: a * np.exp(-0.5 * (k * sigma) ** 2) for k, a in harmonics.items()}
+
+    add(
+        sy.hwp_angle_error,
+        "hwp_angle_error-jitter",
+        True,
+        linear + sy.hwp_angle_error(linear, jitter_rms_rad=sigma),
+        lambda px, ps, ph: (
+            real.x["I"][px]
+            + np.exp(-8 * sigma**2) * lbs_polarization_tod(real, px, 2 * ph - xi + ps)
+            + harmonics_tod(ph, damped(unpolarized))
+            + harmonics_tod(ph, damped(polarized), -2 * xi)
+        ),
+    )
+
+    # fixed Mueller matrices before and after the HWP, and a general detector
+    pre = np.eye(4) + 0.03 * rng.standard_normal((4, 4))
+    post = np.eye(4) + 0.03 * rng.standard_normal((4, 4))
+    response = np.array([1.02, 0.9 * np.cos(2 * xi), 0.9 * np.sin(2 * xi), 0.05])
+    add(
+        sy.hwp_mueller,
+        "hwp_mueller-pre-post",
+        True,
+        single_hwp_xi + sy.hwp_mueller(sky, harmonics, pol_angle_rad=xi, pre=pre, post=post),
+        lambda px, ps, ph: lbs_mueller_tod(
+            real, px, ps, ph, harmonics, xi, pre=pre, post=post
+        ),
+    )
+    add(
+        sy.hwp_mueller,
+        "hwp_mueller-detector",
+        True,
+        single_hwp_xi
+        + sy.hwp_mueller(
+            sky, harmonics, pol_angle_rad=xi, pre=pre, post=post, detector=response
+        ),
+        lambda px, ps, ph: lbs_mueller_tod(
+            real, px, ps, ph, harmonics, pre=pre, post=post, detector=response
+        ),
+    )
+
     # start of the example of docs/source/adding_systematics.rst
     delta = 0.05
     add(
@@ -386,6 +496,9 @@ def test_all_follows_the_path_of_the_signal():
         "abs_pointing",
         "hwp_wedge",
         "beam",
+        "hwp_synchronous_signal",
+        "hwp_synchronous_gain",
+        "hwp_angle_error",
         "hwp_ip",
         "hwp_mueller",
         "diff_gain",
@@ -569,3 +682,154 @@ def test_models_add_up():
     )
     with pytest.raises(ValueError, match="without HWP"):
         sy.sky_signal(sky, hwp=True, pair_difference=True)
+
+
+# --------------------------------------------------------------------- #
+# The systematics that act on a complete model, and their limits
+
+
+def _assert_same_model(a, b, atol=1e-13):
+    for couple in set(a.couples) | set(b.couples):
+        np.testing.assert_allclose(
+            a.component(*couple), b.component(*couple), atol=atol, err_msg=str(couple)
+        )
+
+
+def test_perturbations_vanish_at_zero_error():
+    sky = RealSky(NSIDE, seed=30).sky()
+    d = sy.sky_signal(sky, hwp=True) + sy.hwp_synchronous_signal(
+        sky.npix, {2: 0.3}, {4: 0.1j}
+    )
+    zero = SignalModel({(0, 0): np.zeros(sky.npix)})
+    for perturbation in (
+        sy.hwp_synchronous_signal(sky.npix),
+        sy.hwp_synchronous_gain(d, {}),
+        sy.hwp_angle_error(d),
+        sy.hwp_angle_error(d, {0: 0.0, 2: 0.0}),
+        sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, pre=np.eye(4), post=np.eye(4)),
+    ):
+        _assert_same_model(perturbation, zero)
+
+
+def test_invalid_arguments_raise():
+    sky = RealSky(NSIDE, seed=30).sky()
+    d = sy.sky_signal(sky, hwp=True)
+    with pytest.raises(ValueError, match="real"):
+        sy.hwp_synchronous_signal(sky.npix, {0: 1j})
+    with pytest.raises(ValueError, match="integers"):
+        sy.hwp_synchronous_signal(sky.npix, {-2: 1.0})
+    with pytest.raises(ValueError, match="integers"):
+        sy.hwp_synchronous_gain(d, {1.5: 0.1})
+    with pytest.raises(ValueError, match="real"):
+        sy.hwp_angle_error(d, {0: 0.1j})
+    with pytest.raises(ValueError, match="4x4"):
+        sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, pre=np.eye(3))
+    with pytest.raises(ValueError, match="four"):
+        sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, detector=[1.0, 1.0, 0.0])
+
+
+def test_a_constant_hwp_angle_offset_rotates_the_polarization():
+    # the HWP at phi + e modulates the polarization at 4 e further: for the sky
+    # alone this is an error -2 e on the polarization angle of the detector
+    sky = RealSky(NSIDE, seed=31).sky()
+    d, offset = sy.sky_signal(sky, hwp=True), 0.04
+    _assert_same_model(
+        sy.hwp_angle_error(d, {0: offset}),
+        sy.polarization_angle(sky, -2 * offset, hwp=True),
+    )
+
+
+def test_the_4f_gain_leaks_the_intensity_like_the_hwp_ip():
+    sky = RealSky(NSIDE, seed=32).sky()
+    amplitude, phase = 4e-3, 0.6
+    gain = sy.hwp_synchronous_gain(
+        sy.sky_signal(sky, hwp=True), {4: amplitude * np.exp(1j * phase)}
+    )
+    np.testing.assert_allclose(
+        gain.component(0, 4), sy.hwp_ip(sky, amplitude, phase).component(0, 4), atol=1e-16
+    )
+
+
+def test_fixed_matrices_are_an_effective_hwp_matrix():
+    # R(phi)^T R(phi) = 1: the fixed matrices move into the matrix of the HWP,
+    # M_eff(phi) = R post R^T M(phi) R pre R^T, whose harmonics are computed here
+    # on a grid of phi and given to the chain without fixed matrices
+    sky = RealSky(NSIDE, seed=33).sky()
+    rng = np.random.default_rng(34)
+    pre = np.eye(4) + 0.05 * rng.standard_normal((4, 4))
+    post = np.eye(4) + 0.05 * rng.standard_normal((4, 4))
+    harmonics = {
+        0: sy.IDEAL_HWP + 0.02 * rng.standard_normal((4, 4)),
+        2: 0.01 * (rng.standard_normal((4, 4)) + 1j * rng.standard_normal((4, 4))),
+    }
+    size = 64
+    phi = 2 * np.pi * np.arange(size) / size
+    effective = np.empty((size, 4, 4))
+    for j, b in enumerate(phi):
+        mueller = harmonics[0] + 2 * np.real(harmonics[2] * np.exp(2j * b))
+        r = lbs_rotation(b)
+        effective[j] = r @ post @ r.T @ mueller @ r @ pre @ r.T
+    moved = {
+        k: np.einsum("a,aij->ij", np.exp(-1j * k * phi), effective) / size
+        for k in range(11)
+    }
+    moved[0] = moved[0].real
+    _assert_same_model(
+        sy.hwp_mueller(sky, harmonics, pol_angle_rad=0.3, pre=pre, post=post),
+        sy.hwp_mueller(sky, moved, pol_angle_rad=0.3),
+    )
+
+
+def test_limits_of_the_fixed_matrices_and_of_the_detector_response():
+    sky = RealSky(NSIDE, seed=35).sky()
+    xi, delta = 0.3, 0.07
+    ideal = {0: sy.IDEAL_HWP}
+    # a rotation after the HWP is an error on the polarization angle of the detector
+    _assert_same_model(
+        sy.hwp_mueller(sky, ideal, pol_angle_rad=xi, post=lbs_rotation(delta)),
+        sy.sky_signal(sky, hwp=True, pol_angle_rad=xi + delta)
+        - sy.sky_signal(sky, hwp=True, pol_angle_rad=xi),
+    )
+
+
+def test_the_mean_over_a_jitter_of_the_hwp_angle():
+    # Monte Carlo of the TOD with a Gaussian error of the HWP angle against the
+    # model of its mean effect
+    sky = RealSky(NSIDE, seed=36).sky()
+    sigma, n = 0.1, 20000
+    d = sy.sky_signal(sky, hwp=True) + sy.hwp_synchronous_signal(sky.npix, {2: 0.5, 4: 0.3j})
+    mean = d + sy.hwp_angle_error(d, jitter_rms_rad=sigma)
+    rng = np.random.default_rng(37)
+    pixels = np.full(n, 5)
+    for psi, phi in ((0.3, 1.1), (-2.0, 0.4)):
+        draws = tod_from_components(
+            {c: d.component(*c) for c in d.couples},
+            pixels,
+            np.full(n, psi),
+            phi + sigma * rng.standard_normal(n),
+        )
+        expected = tod_from_components(
+            {c: mean.component(*c) for c in mean.couples},
+            pixels[:1],
+            np.array([psi]),
+            np.array([phi]),
+        )[0]
+        assert abs(draws.mean() - expected) < 5 * draws.std() / np.sqrt(n)
+
+
+def test_templates_absorb_the_hwp_synchronous_signal():
+    # the couples (0, k) of its harmonics absorb it exactly, and without them the
+    # polarization changes
+    real = RealSky(NSIDE, seed=38)
+    sky = real.sky()
+    base = sy.sky_signal(sky, hwp=True)
+    full = base + sy.hwp_synchronous_signal(sky.npix, {0: 0.2, 2: 0.3, 4: 0.1j}, {2: 0.2})
+    samples = random_samples(NSIDE, 60, seed=39)
+    for templates, absorbed in (([(0, 2), (0, 4)], True), ([], False)):
+        basis = Basis.iqu(hwp=True).extend(templates)
+        couples = full.required_couples(basis.full) | {
+            (a[0] - b[0], a[1] - b[1]) for a in basis.full for b in basis.full
+        }
+        hm = HMaps.from_samples(NSIDE, *samples, couples=couples)
+        change = map_make((hm, full), basis).iqu[1:] - map_make((hm, base), basis).iqu[1:]
+        assert (np.max(np.abs(change)) < 1e-12) == absorbed

@@ -29,6 +29,19 @@ The h-maps must hold every couple between the basis and the components of the
 model; :func:`.map_make` names the missing ones. For instance the second-order
 diff pointing with the templates :math:`(1,0), (3,0)` needs :math:`n` up to 7.
 
+Effects on the complete signal
+------------------------------
+
+:func:`~sbm.systematics.hwp_synchronous_gain` and
+:func:`~sbm.systematics.hwp_angle_error` take the complete linear model of the
+detector instead of the sky, because they act on everything that reaches the
+detector: the sky signal, the HWP-synchronous signal
+(:func:`~sbm.systematics.hwp_synchronous_signal`) and the other systematics.
+Build that model first and add the perturbation they return::
+
+    d = sy.sky_signal(sky, hwp=True) + sy.hwp_synchronous_signal(sky.npix, polarized={2: a2})
+    model = d + sy.hwp_synchronous_gain(d, {4: g4})
+
 Several detectors
 -----------------
 

@@ -116,6 +116,11 @@ UNCHECKED = {
     "hwp_mueller",
     # its components are spin transforms of the beam-convolved coefficients
     "beam",
+    # they act on a complete model, whose components are plain arrays: the
+    # couples of the result follow from those of the model (products and shifts
+    # of the HWP harmonic, which do not change the spin weight n)
+    "hwp_synchronous_gain",
+    "hwp_angle_error",
 }
 
 

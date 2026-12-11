@@ -136,9 +136,14 @@ Other kinds of systematics
 * **Signals that do not depend on the sky**, such as the differential emission
   of the optics seen by the two detectors of a pair, or the emission of the
   HWP: constant maps at ``(0, 0)`` (pair difference) or at ``(0, m)`` (HWP
-  harmonics ``m``), e.g. ``SignalModel({(0, 2): a2 * np.ones(npix)})``.
-* **Non-linear responses**: the product of two models is the model of the
-  product of their signals, so ``d + beta d**2`` is ``d + beta * (d * d)`` for
-  a model ``d`` that includes the sky and the other systematics.
+  harmonics ``m``), as :func:`~sbm.systematics.hwp_synchronous_signal` builds
+  them.
+* **Effects on the complete signal**: the product of two models is the model of
+  the product of their signals, so ``d + beta d**2`` is ``d + beta * (d * d)``
+  for a model ``d`` that includes the sky and the other systematics. The
+  functions that take a model instead of a sky
+  (:func:`~sbm.systematics.hwp_synchronous_gain`,
+  :func:`~sbm.systematics.hwp_angle_error`) act in the same way on everything
+  that is in it.
 * **The HWP**: non-idealities of its Mueller matrix, constant or varying with the
   HWP angle, are harmonics of :func:`~sbm.systematics.hwp_mueller`.
