@@ -85,10 +85,28 @@ def test_round_elliptical_beam_is_the_gaussian_beam():
     lmax, fwhm = 32, np.deg2rad(5.0)
     round_ = sbm_beam.elliptical(fwhm, 1.0, lmax, nside=256)
     gauss = sbm_beam.gaussian(fwhm, lmax)
-    # the map-based beam differs by the pixelization of its maps (8e-4 at nside 256,
-    # falling with nside in T, E and B alike)
-    assert np.max(np.abs(round_.values - gauss.values)) < 1e-3 * np.max(
+    # the map-based beam is scaled to a unit integral: without the scaling it
+    # would lose 7.5e-4 at every degree, in T and in E, B alike; what is left of the
+    # pixelization grows with the degree (1.4e-4 of the coefficient at lmax)
+    np.testing.assert_allclose(
+        round_.values[0, 0].real, 1 / np.sqrt(4 * np.pi), rtol=1e-12
+    )
+    ell, m = hp.Alm.getlm(lmax)
+    for k, mk in ((0, 0), (1, 2), (2, 2)):  # T at m = 0, E and B at m = 2
+        sel = (m == mk) & (ell >= 2) & (ell <= 10)
+        np.testing.assert_allclose(
+            round_.values[k, sel] / gauss.values[k, sel], 1.0, atol=3e-5
+        )
+    assert np.max(np.abs(round_.values - gauss.values)) < 2e-4 * np.max(
         np.abs(gauss.values)
+    )
+
+
+def test_elliptical_beam_integrates_to_one():
+    # a narrow beam, poorly sampled by its maps, still integrates to 1
+    beam = sbm_beam.elliptical(np.deg2rad(1.0), 0.8, 64, nside=128)
+    np.testing.assert_allclose(
+        beam.values[0, 0].real * np.sqrt(4 * np.pi), 1.0, rtol=1e-12
     )
 
 

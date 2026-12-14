@@ -438,14 +438,32 @@ def elliptical(
         lmax: maximum degree.
         nside: resolution of the maps that are analysed with ``healpy.map2alm``;
             by default the smallest power of two with at least 5 pixels per FWHM
-            of the minor axis and ``2 nside >= lmax``. The pixelization limits the
-            accuracy: for a round beam the coefficients differ from
-            :func:`gaussian` by about 1 % at 5 pixels per FWHM and 0.1 % at 20.
+            of the minor axis and ``2 nside >= lmax``.
+
+    Sampling the profile on pixels loses part of its integral, nearly the same
+    fraction at every degree, in the azimuthal mean of the profile: the T
+    coefficients at m = 0 and the E, B coefficients at m = 2, where the polarized
+    response of a round beam lies. In a pair difference that loss would act as an
+    error of the polarization efficiency, so these coefficients are scaled so that
+    the beam integrates to 1 (``b_00 = 1 / sqrt(4 pi)`` in T). The terms of the
+    ellipticity (T at m = 2, E and B at m = 0 and 4) are left as computed: they do
+    not show that loss. The rest of the pixelization grows with the degree; for a
+    round beam at nside 256 and a FWHM of 5 deg it is below 2e-5 of the
+    coefficients up to degree 10 and 1.4e-4 at degree 32.
     """
     if nside is None:
         need = max(lmax / 2, 5 * 1.0233 / (fwhm_rad * q), 16)
         nside = int(2 ** np.ceil(np.log2(need)))
-    return SphericalHarmonics.from_maps(_elliptical_maps(nside, fwhm_rad, q), lmax=lmax)
+    alm = SphericalHarmonics.from_maps(_elliptical_maps(nside, fwhm_rad, q), lmax=lmax)
+    b00 = alm.values[0, 0].real
+    if not b00 > 0:
+        raise ValueError("the beam is not resolved by the maps: raise nside")
+    scale = 1.0 / (b00 * np.sqrt(4.0 * np.pi))
+    _, m = hp.Alm.getlm(alm.lmax)
+    values = alm.values.copy()
+    values[0, m == 0] *= scale
+    values[1:3, m == 2] *= scale
+    return SphericalHarmonics(values, alm.lmax)
 
 
 def _elliptical_maps(nside: int, fwhm_rad: float, q: float) -> np.ndarray:
