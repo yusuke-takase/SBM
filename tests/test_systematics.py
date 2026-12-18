@@ -568,6 +568,75 @@ def cases():
             ]
         ),
     )
+    # pair of detectors with their own beams: pencil beams with different
+    # responses, T (g, g eta, 0, 0) and B (1, -1, 0, 0)
+    gain, efficiency = 1.1, 0.9
+    add(
+        sy.pair_beam,
+        "pair_beam",
+        False,
+        sy.pair_beam(
+            alm[:3],
+            pencil_beam((gain, gain * efficiency, 0.0, 0.0)),
+            pencil_beam((1.0, -1.0, 0.0, 0.0)),
+            NSIDE,
+        ),
+        lambda px, ps, ph: (
+            (gain - 1) * maps[0][px]
+            + (gain * efficiency + 1)
+            * (maps[1][px] * np.cos(2 * ps) + maps[2][px] * np.sin(2 * ps))
+        )
+        / 2,
+    )
+    # a lobe at zero offset: the crosstalk of a detector at another polarization angle
+    add(
+        sy.offset_lobe,
+        "offset_lobe-hwp",
+        True,
+        sy.beam(alm[:3], pencil_beam()[:3], NSIDE, (0, 2), hwp=True)
+        + sy.offset_lobe(
+            alm[:3], pencil_beam()[:3], NSIDE, (0, 2), 0.0, 0.0,
+            amplitude=-0.02, pol_angle_rad=xi, hwp=True,
+        ),
+        lambda px, ps, ph: (
+            maps[0][px]
+            + maps[1][px] * np.cos(2 * ps + 4 * ph)
+            + maps[2][px] * np.sin(2 * ps + 4 * ph)
+        )
+        - 0.02
+        * (
+            maps[0][px]
+            + maps[1][px] * np.cos(2 * ps + 4 * ph - 2 * xi)
+            + maps[2][px] * np.sin(2 * ps + 4 * ph - 2 * xi)
+        ),
+    )
+
+    # second moments of the beams of a pair: each beam is four points at
+    # +/- a along its major axis and +/- b along its minor axis (variances
+    # a^2 / 2 and b^2 / 2, no first moment), with the second-order expansion
+    def four_points(px, ps, polarizer, a, b, chi):
+        return sum(
+            real.detector(px, polarizer, rho=r, alpha=ps + chi + turn, second_order=True)
+            for r, turn in ((a, 0.0), (a, np.pi), (b, np.pi / 2), (b, -np.pi / 2))
+        ) / 4
+
+    a_t, b_t, c_t, a_b, b_b, c_b = 0.04, 0.03, 0.5, 0.035, 0.02, -0.9
+    moments = sy.diff_beam_moments(
+        sky, a_t**2 / 2, b_t**2 / 2, c_t, a_b**2 / 2, b_b**2 / 2, c_b
+    )
+    add(
+        sy.diff_beam_moments,
+        "diff_beam_moments",
+        False,
+        pair + moments,
+        lambda px, ps, ph: (
+            four_points(px, ps, ps, a_t, b_t, c_t)
+            - four_points(px, ps, ps + np.pi / 2, a_b, b_b, c_b)
+        )
+        / 2,
+        # round beams of opposite excess widths: only the Laplacian of I is left
+        lambda: (pair, pair + sy.diff_beam_moments(sky, 1e-3, 1e-3, 0.0, -1e-3, -1e-3, 0.0)),
+    )
     # delay along the scan by a filter. The polarization is the envelope
     # z = P e^{-2i psi_pol} times the carrier of the HWP; a filter of response H at
     # the frequency f_c of the carrier gives H (z - tau_c dz/dt), with
@@ -624,6 +693,32 @@ def cases():
                 px, ps, ph, hwp, h_and_lag
             ),
         )
+    # a beam turning with the HWP: four points at +/- a along its major axis and
+    # +/- b along its minor axis, the major axis at psi + phi + axis on the sky
+    def turning_beam(px, ps, ph, a, b, axis):
+        return sum(
+            real.detector(px, ps, ph, rho=r, alpha=ps + ph + axis + turn, second_order=True)
+            for r, turn in ((a, 0.0), (a, np.pi), (b, np.pi / 2), (b, -np.pi / 2))
+        ) / 4
+
+    add(
+        sy.hwp_beam_moments,
+        "hwp_beam_moments",
+        True,
+        single_hwp + sy.hwp_beam_moments(sky, 0.04**2 / 2, 0.025**2 / 2, 0.6),
+        lambda px, ps, ph: turning_beam(px, ps, ph, 0.04, 0.025, 0.6),
+    )
+    # a round beam whose variance per axis follows the HWP angle
+    widths = {0: 4e-4, 2: 2e-4 * np.exp(0.7j), 1: 1e-4 * np.exp(-0.4j)}
+    add(
+        sy.hwp_beam_moments,
+        "hwp_beam_moments-width",
+        True,
+        single_hwp + sy.hwp_beam_moments(sky, width_harmonics=widths),
+        lambda px, ps, ph: (
+            lambda r: turning_beam(px, ps, ph, r, r, 0.0)
+        )(np.sqrt(2 * harmonics_tod(ph, widths))),
+    )
     return out
 
 
@@ -697,7 +792,11 @@ def test_all_follows_the_path_of_the_signal():
         "diff_pointing",
         "abs_pointing",
         "hwp_wedge",
+        "hwp_beam_moments",
         "beam",
+        "offset_lobe",
+        "pair_beam",
+        "diff_beam_moments",
         "hwp_synchronous_signal",
         "hwp_synchronous_gain",
         "hwp_angle_error",

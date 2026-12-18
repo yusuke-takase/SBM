@@ -438,14 +438,32 @@ def elliptical(
         lmax: maximum degree.
         nside: resolution of the maps that are analysed with ``healpy.map2alm``;
             by default the smallest power of two with at least 5 pixels per FWHM
-            of the minor axis and ``2 nside >= lmax``. The pixelization limits the
-            accuracy: for a round beam the coefficients differ from
-            :func:`gaussian` by about 1 % at 5 pixels per FWHM and 0.1 % at 20.
+            of the minor axis and ``2 nside >= lmax``.
+
+    Sampling the profile on pixels loses part of its integral, nearly the same
+    fraction at every degree, in the azimuthal mean of the profile: the T
+    coefficients at m = 0 and the E, B coefficients at m = 2, where the polarized
+    response of a round beam lies. In a pair difference that loss would act as an
+    error of the polarization efficiency, so these coefficients are scaled so that
+    the beam integrates to 1 (``b_00 = 1 / sqrt(4 pi)`` in T). The terms of the
+    ellipticity (T at m = 2, E and B at m = 0 and 4) are left as computed: they do
+    not show that loss. The rest of the pixelization grows with the degree; for a
+    round beam at nside 256 and a FWHM of 5 deg it is below 2e-5 of the
+    coefficients up to degree 10 and 1.4e-4 at degree 32.
     """
     if nside is None:
         need = max(lmax / 2, 5 * 1.0233 / (fwhm_rad * q), 16)
         nside = int(2 ** np.ceil(np.log2(need)))
-    return SphericalHarmonics.from_maps(_elliptical_maps(nside, fwhm_rad, q), lmax=lmax)
+    alm = SphericalHarmonics.from_maps(_elliptical_maps(nside, fwhm_rad, q), lmax=lmax)
+    b00 = alm.values[0, 0].real
+    if not b00 > 0:
+        raise ValueError("the beam is not resolved by the maps: raise nside")
+    scale = 1.0 / (b00 * np.sqrt(4.0 * np.pi))
+    _, m = hp.Alm.getlm(alm.lmax)
+    values = alm.values.copy()
+    values[0, m == 0] *= scale
+    values[1:3, m == 2] *= scale
+    return SphericalHarmonics(values, alm.lmax)
 
 
 def _elliptical_maps(nside: int, fwhm_rad: float, q: float) -> np.ndarray:
@@ -467,3 +485,44 @@ def _elliptical_maps(nside: int, fwhm_rad: float, q: float) -> np.ndarray:
     maps[1] = profile * np.cos(2.0 * phi)
     maps[2] = -profile * np.sin(2.0 * phi)
     return maps
+
+
+# ---------------------------------------------------------------------- #
+# Beams of lobes at an offset in the frame of the detector
+
+
+def rotate_polarizer(beam_alm, angle_rad: float) -> SphericalHarmonics:
+    """The beam with its polarized response turned by ``angle_rad`` about the
+    axis of the beam, the pattern staying in place: the beam of a detector of
+    polarization angle ``angle_rad`` from that of a detector on the reference
+    axis (``pencil(lmax, (1, cos 2a, sin 2a, 0))`` from ``pencil(lmax)``)."""
+    beam = SphericalHarmonics.of(beam_alm).full()
+    if beam.nstokes < 3:
+        raise ValueError("the beam has no polarized response")
+    c, s = np.cos(2 * angle_rad), np.sin(2 * angle_rad)
+    values = beam.values.copy()
+    values[1] = c * beam.values[1] - s * beam.values[2]
+    values[2] = s * beam.values[1] + c * beam.values[2]
+    return SphericalHarmonics(values, beam.lmax)
+
+
+def displace(beam_alm, rho_rad: float, chi_rad: float) -> SphericalHarmonics:
+    """The beam moved rigidly to the offset ``rho_rad`` in the direction
+    ``chi_rad`` of the frame of the detector (the direction of a pointing offset
+    in :mod:`sbm.conventions`), its polarized response transported along the
+    displacement.
+
+    The result is the beam, in the frame of a detector, of a lobe or of another
+    detector that points at that offset: :func:`convolve` then needs the
+    crossing-angle moments up to about the largest multipole of the sky times
+    ``rho_rad``.
+    """
+    beam = SphericalHarmonics.of(beam_alm).full()
+    parts = [beam.values[k].copy() for k in range(beam.nstokes)]
+    if beam.nstokes == 1:
+        hp.rotate_alm(parts[0], -chi_rad, rho_rad, chi_rad, lmax=beam.lmax)
+    else:
+        hp.rotate_alm(parts[:3], -chi_rad, rho_rad, chi_rad, lmax=beam.lmax)
+        if beam.nstokes == 4:
+            hp.rotate_alm(parts[3], -chi_rad, rho_rad, chi_rad, lmax=beam.lmax)
+    return SphericalHarmonics(np.array(parts), beam.lmax)

@@ -136,3 +136,86 @@ def hwp_wedge(
     ``(2 dn, 2 dm)`` and ``(pn +/- 2 dn, pm +/- 2 dm)``.
     """
     return _offset_components(sky, rho_rad, chi_rad, *SKY_HWP_ANGLE, second_order)
+
+
+@systematic(data="single_hwp")
+def hwp_beam_moments(
+    sky: Sky,
+    var_major: float = 0.0,
+    var_minor: float = 0.0,
+    axis_rad: float = 0.0,
+    width_harmonics: dict | None = None,
+) -> SignalModel:
+    """Second moments of a beam that changes with the HWP angle, for a single
+    detector behind a HWP.
+
+    Two cases, which add up:
+
+    * a beam that turns rigidly with the HWP (the pattern of a plate that is not
+      uniform), with the variances ``var_major`` and ``var_minor`` (rad**2)
+      along its axes about its centre, the major axis along the angle of the
+      HWP on the sky plus ``axis_rad`` (as the deflection of
+      :func:`hwp_wedge`, which holds the first moment). With
+      ``s = var_major + var_minor``, ``e = (var_major - var_minor)`` times
+      :func:`~sbm.conventions.phase_factor` of ``2 axis_rad``,
+      ``(dn, dm) =`` :data:`~sbm.conventions.SKY_HWP_ANGLE` and the
+      polarization at ``(pn, pm)``, the components are ``s/4 lap I`` at
+      ``(0, 0)``, ``s/8 lap P`` at ``(pn, pm)``, ``e/8 eth^2 I`` at
+      ``(2 dn, 2 dm)``, ``e/16 eth^2 P`` at ``(pn + 2 dn, pm + 2 dm)`` and
+      ``conj(e)/16 eth_bar^2 P`` at ``(pn - 2 dn, pm - 2 dm)``;
+    * a round beam whose variance per axis changes with the HWP angle,
+      ``v(phi) = v_0 + sum_k v_k cos(k phi + theta_k)`` with
+      ``width_harmonics = {k: v_k e^{i theta_k}}`` (``v_0`` real): the signal
+      ``v(phi) (lap I / 2 + Re[lap P / 2 ...])`` of the widening, the product of
+      the harmonics with ``lap I / 2`` at ``(0, 0)`` and ``lap P / 4`` at
+      ``(pn, pm)``.
+
+    The variances are in excess of the beam with which ``sky`` is smoothed. The
+    intensity of a beam turning with the HWP sits at ``(k dn, k dm)`` for its
+    moment of order ``k``: its ellipticity is separated from the polarization
+    by the HWP, unlike that of a fixed beam without HWP, and reaches it only
+    through the cross-linking of the scan. The expansion is of second order in
+    the size of the beam times the multipoles; needs
+    :attr:`sbm.Sky.second_order`. There are no fixed templates: the couples
+    above absorb their terms.
+    """
+    so = sky.second_order
+    dn, dm = SKY_HWP_ANGLE
+    pn, pm = POLARIZATION_HWP
+    total = var_major + var_minor
+    ellipticity = (var_major - var_minor) * phase_factor(2 * axis_rad)
+    model = SignalModel(
+        {
+            (0, 0): total / 4.0 * np.real(so["lap_i"]),
+            (pn, pm): total / 8.0 * so["lap_p"],
+            (2 * dn, 2 * dm): ellipticity / 8.0 * so["eth2_i"],
+            (pn + 2 * dn, pm + 2 * dm): ellipticity / 16.0 * so["eth2_p"],
+            (pn - 2 * dn, pm - 2 * dm): np.conj(ellipticity) / 16.0 * so["eth_bar2_p"],
+        }
+    )
+    if width_harmonics:
+        widening = SignalModel(
+            {(0, 0): np.real(so["lap_i"]) / 2.0, (pn, pm): so["lap_p"] / 4.0}
+        )
+        # the product of the harmonics of the variance with the widening
+        for k, amplitude in width_harmonics.items():
+            if int(k) != k or k < 0:
+                raise ValueError(f"the harmonics of the width are integers k >= 0, got {k!r}")
+            amplitude = complex(amplitude)
+            if int(k) == 0:
+                if amplitude.imag != 0:
+                    raise ValueError("the harmonic 0 of the width must be real")
+                model = model + amplitude.real * widening
+                continue
+            factor = abs(amplitude) / 2.0 * phase_factor(np.angle(amplitude))
+            shifted = {}
+            for n, m in widening.couples:
+                value = widening.component(n, m)
+                # (0, 0) is its own conjugate: its product is one component
+                signs = ((1, factor),) if (n, m) == (0, 0) else ((1, factor), (-1, np.conj(factor)))
+                for sign, f in signs:
+                    key, conj = canonical(n, m + sign * int(k))
+                    term = np.conj(f * value) if conj else f * value
+                    shifted[key] = shifted[key] + term if key in shifted else term
+            model = model + SignalModel(shifted)
+    return model

@@ -32,6 +32,7 @@ Systematics
    sbm.systematics.bandpass_mismatch
    sbm.systematics.abs_pointing
    sbm.systematics.hwp_wedge
+   sbm.systematics.hwp_beam_moments
    sbm.systematics.hwp_ip
    sbm.systematics.hwp_mueller
    sbm.systematics.hwp_synchronous_signal
@@ -43,6 +44,9 @@ Systematics
    sbm.systematics.filter_response
    sbm.systematics.scan_delay
    sbm.systematics.beam
+   sbm.systematics.offset_lobe
+   sbm.systematics.pair_beam
+   sbm.systematics.diff_beam_moments
    sbm.systematics.systematic
 
 Spin weights
@@ -66,6 +70,8 @@ Beam convolution
    sbm.beam.pencil
    sbm.beam.gaussian
    sbm.beam.elliptical
+   sbm.beam.displace
+   sbm.beam.rotate_polarizer
    sbm.sky.second_order_maps
    sbm.sky.spin_derivatives
 

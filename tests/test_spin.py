@@ -116,6 +116,8 @@ UNCHECKED = {
     "hwp_mueller",
     # its components are spin transforms of the beam-convolved coefficients
     "beam",
+    "offset_lobe",
+    "pair_beam",
     # they act on a complete model, whose components are plain arrays: the
     # couples of the result follow from those of the model (products and shifts
     # of the HWP harmonic, which do not change the spin weight n)
@@ -123,6 +125,9 @@ UNCHECKED = {
     "hwp_angle_error",
     "nonlinear_response",
     "filter_response",
+    # its width harmonics are products with a model of the widening, built from
+    # the maps of the Sky; the rigid part is checked by its own models
+    "hwp_beam_moments",
 }
 
 
