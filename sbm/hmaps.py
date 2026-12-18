@@ -39,9 +39,17 @@ class HMaps:
         hits: number of samples per pixel.
         duration_s, sampling_rate_hz, coordinate_system, name: metadata of the
             observation, kept when the maps are saved.
+        mean: for weighted orientation functions, the average of the weight in
+            every pixel (the function at ``(0, 0)``).
 
     The maps are not modified after construction. Unobserved pixels have
     ``hits == 0`` and ``h̃ == 0``.
+
+    Weighted orientation functions (``HMaps.from_samples(..., weights=w)``) are
+    the averages of a real quantity ``w`` of each sample times the same factor,
+    ``<w e^{i(n psi + m phi)}>``. They project data of the form ``w(t) d``, with
+    ``d`` a signal model: a gain that changes with time or with the phase of
+    the spin of a satellite, the velocity of the scan (see :func:`sbm.map_make`).
     """
 
     def __init__(
@@ -53,6 +61,7 @@ class HMaps:
         sampling_rate_hz: float | None = None,
         coordinate_system: str | None = None,
         name: str | None = None,
+        mean=None,
     ):
         hits = np.array(hits, dtype=float)  # a copy: it is made read-only
         self.nside = hp.npix2nside(hits.size)
@@ -75,10 +84,22 @@ class HMaps:
         self.sampling_rate_hz = sampling_rate_hz
         self.coordinate_system = coordinate_system
         self.name = name
+        self._mean = None
+        if mean is not None:
+            mean = np.array(mean, dtype=complex)
+            if mean.shape != hits.shape:
+                raise ValueError(f"mean has shape {mean.shape}, expected {hits.shape}")
+            mean.setflags(write=False)
+            self._mean = mean
 
     @property
     def npix(self) -> int:
         return self.hits.size
+
+    @property
+    def weighted(self) -> bool:
+        """Whether these are weighted orientation functions."""
+        return self._mean is not None
 
     @property
     def couples(self) -> list[Couple]:
@@ -93,6 +114,8 @@ class HMaps:
         """Return ``h̃_{n,m}`` (``h̃_{0,0} = 1`` in every pixel)."""
         key, conj = canonical(n, m)
         if key == (0, 0):
+            if self._mean is not None:
+                return self._mean
             return np.ones(self.npix, dtype=complex)
         try:
             value = self._h[key]
@@ -111,6 +134,39 @@ class HMaps:
         """
         return (self.hits > 0) & (np.abs(self.h(2, 0)) < threshold)
 
+    def rotate(self, angle_rad: float) -> HMaps:
+        """The h-maps of the same samples with the crossing angle ``psi + angle_rad``.
+
+        ``h̃_{n,m}`` is multiplied by the factor of
+        :func:`~sbm.conventions.projection_parts` at the angle ``n angle_rad``;
+        the hits and the metadata are kept.
+
+        With ``angle_rad =`` :func:`~sbm.conventions.polarizer_frame_angle`
+        ``(xi, hwp)`` these are the h-maps of a detector of polarization angle
+        ``xi`` in the frame of its own polarizer, in which its ideal signal is
+        ``sky_signal(sky, hwp)`` with ``pol_angle_rad = 0``. Detectors with
+        different polarization angles are solved together in this frame
+        (:func:`sbm.map_make` with one ``(HMaps, SignalModel)`` per detector):
+        the amplitude at the couple of the polarization is then ``P`` for each
+        of them. Angles of the model measured from the reference axis of the
+        focal plane, such as the direction ``chi`` of a pointing offset, become
+        ``chi - angle_rad`` in the rotated frame; phases that depend only on the
+        HWP angle do not change.
+        """
+        h = {}
+        for (n, m), value in self._h.items():
+            re, im = projection_parts(n, 0, angle_rad, 0.0)
+            h[(n, m)] = (re + 1j * im) * value
+        return HMaps(
+            h,
+            self.hits,
+            duration_s=self.duration_s,
+            sampling_rate_hz=self.sampling_rate_hz,
+            coordinate_system=self.coordinate_system,
+            name=self.name,
+            mean=self._mean,
+        )
+
     # ------------------------------------------------------------------ #
     # Construction
 
@@ -122,6 +178,7 @@ class HMaps:
         psi,
         phi=None,
         couples: Iterable[Couple] = (),
+        weights=None,
         **metadata,
     ) -> HMaps:
         """Compute the orientation functions of a set of samples.
@@ -132,6 +189,10 @@ class HMaps:
             psi: crossing angle of each sample, in the SBM convention (radians).
             phi: HWP angle of each sample (radians); zero if omitted.
             couples: the ``(n, m)`` to compute.
+            weights: a real quantity of each sample; the result is then the
+                weighted orientation functions ``<w e^{i(n psi + m phi)}>``
+                (averages over all the samples of the pixel), with ``<w>`` at
+                ``(0, 0)``.
         """
         pixels = np.asarray(pixels)
         psi = np.asarray(psi, dtype=float)
@@ -139,12 +200,21 @@ class HMaps:
         npix = hp.nside2npix(nside)
         hits = np.bincount(pixels, minlength=npix).astype(float)
         seen = hits > 0
+        if weights is not None:
+            weights = np.asarray(weights, dtype=float)
+            if weights.shape != pixels.shape:
+                raise ValueError("weights must have one value per sample")
+            mean = np.bincount(pixels, weights=weights, minlength=npix)
+            mean[seen] /= hits[seen]
+            metadata["mean"] = mean
         h = {}
         for n, m in couples:
             key, _ = canonical(n, m)
             if key == (0, 0) or key in h:
                 continue
             re, im = projection_parts(key[0], key[1], psi, phi)
+            if weights is not None:
+                re, im = weights * re, weights * im
             value = np.zeros(npix, dtype=complex)
             value.real = np.bincount(pixels, weights=re, minlength=npix)
             value.imag = np.bincount(pixels, weights=im, minlength=npix)
@@ -159,11 +229,15 @@ class HMaps:
         Map-making with the combination is the same as map-making with each
         detector when they share the same signal model. The h-maps do not hold
         the polarization angle of the detectors, which changes their signal
-        model: combine only detectors with the same polarization angle.
+        model: combine only detectors with the same polarization angle, or
+        h-maps taken to the frame of the polarizer of each detector
+        (:meth:`rotate`).
         """
         hmaps = list(hmaps)
         if not hmaps:
             raise ValueError("no h-maps to combine")
+        if any(hm.weighted for hm in hmaps):
+            raise ValueError("weighted orientation functions are not combined")
         couples = set(hmaps[0].couples)
         for other in hmaps[1:]:
             if other.nside != hmaps[0].nside:
@@ -269,6 +343,8 @@ class HMaps:
         ``"E"``): set :attr:`coordinate_system` first for maps computed with
         :meth:`from_samples`.
         """
+        if self.weighted:
+            raise ValueError("weighted orientation functions have no file format")
         frame = _LBS_COORDINATES.get(self.coordinate_system, self.coordinate_system)
         if frame not in _LBS_COORDINATES.values():
             raise ValueError(

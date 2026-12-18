@@ -1,0 +1,108 @@
+"""Data of the form ``w(t) d``: weighted orientation functions.
+
+A quantity ``w`` of each sample (a gain that changes with time or with the
+phase of the spin, the velocity of the scan) times a signal model is projected
+with the orientation functions weighted by ``w``, which enter only the
+right-hand side of the map-maker. The reference is the least-squares fit of the
+TOD written sample by sample.
+"""
+
+import numpy as np
+import pytest
+
+from sbm import systematics as sy
+from sbm.basis import Basis
+from sbm.hmaps import HMaps
+from sbm.map_making import MapMaker, map_make, orientation_matrix
+from sbm.testing import RealSky, least_squares, random_samples
+
+NSIDE = 2
+XI = 0.3
+
+
+def couples_of(models, basis):
+    out = {(a[0] - b[0], a[1] - b[1]) for a in basis.full for b in basis.full}
+    for model in models:
+        out |= model.required_couples(basis.full)
+    return out
+
+
+def assert_solution(result, tod, samples, basis, npix):
+    expected = least_squares(tod, *samples, basis.couples, npix)
+    for couple in basis.couples:
+        np.testing.assert_allclose(
+            result.component(*couple), expected[couple], rtol=1e-9, atol=1e-9
+        )
+
+
+def test_weighted_h_maps_are_weighted_averages():
+    pixels, psi, phi = random_samples(NSIDE, 10, seed=1)
+    w = np.random.default_rng(2).standard_normal(pixels.size)
+    hm = HMaps.from_samples(NSIDE, pixels, psi, phi, couples=[(2, 4), (0, 4)], weights=w)
+    assert hm.weighted and not HMaps.from_samples(NSIDE, pixels, psi).weighted
+    for p in (0, 17):
+        sel = pixels == p
+        np.testing.assert_allclose(hm.h(0, 0)[p], w[sel].mean())
+        np.testing.assert_allclose(
+            hm.h(2, 4)[p], np.mean(w[sel] * np.exp(1j * (2 * psi[sel] + 4 * phi[sel])))
+        )
+        np.testing.assert_allclose(hm.h(-2, -4)[p], np.conj(hm.h(2, 4)[p]))
+    assert hm.rotate(0.2).weighted
+    with pytest.raises(ValueError, match="weighted"):
+        orientation_matrix(hm, Basis.iqu(hwp=True))
+    with pytest.raises(ValueError, match="unweighted"):
+        map_make((hm, sy.sky_signal(RealSky(NSIDE, 1).sky(), hwp=True)), Basis.iqu(hwp=True))
+    with pytest.raises(ValueError, match="combined"):
+        HMaps.combine([hm, hm])
+    with pytest.raises(ValueError, match="one value per sample"):
+        HMaps.from_samples(NSIDE, pixels, psi, weights=w[:-1])
+    assert MapMaker.__init__  # MapMaker takes the unweighted h-maps only
+
+
+@pytest.mark.parametrize("hwp", [False, True], ids=["no-hwp", "hwp"])
+def test_gain_modulated_with_the_phase_of_the_spin(hwp):
+    real = RealSky(NSIDE, seed=3)
+    sky = real.sky()
+    basis = Basis.iqu(hwp=hwp)
+    samples = random_samples(NSIDE, 40, seed=4)
+    pixels, psi, phi = samples
+    rng = np.random.default_rng(5)
+    # the phase of the spin covers a range that depends on the pixel
+    spin_phase = 0.1 * pixels + rng.uniform(0, 1.5, pixels.size)
+    gain = 0.03 * np.cos(spin_phase + 0.4) - 0.02 * np.cos(2 * spin_phase)
+    d = sy.sky_signal(sky, hwp=hwp)
+    tod = (1 + gain) * real.detector(pixels, psi, phi if hwp else None)
+    couples = couples_of([d], basis)
+    hm = HMaps.from_samples(NSIDE, *samples, couples=couples)
+    weighted = HMaps.from_samples(NSIDE, *samples, couples=couples, weights=gain)
+    assert_solution(map_make([(hm, d), (weighted, d)], basis), tod, samples, basis, real.npix)
+    # the mean gain of each pixel is not enough: the gain is correlated with the angles
+    mean = map_make((hm, d), basis)
+    scaled = (1 + weighted.h(0, 0).real) * mean.component(*basis.polarization)
+    exact = map_make([(hm, d), (weighted, d)], basis).component(*basis.polarization)
+    assert np.max(np.abs(scaled - exact)) > 1e-3
+
+
+def test_gains_of_periods_of_observation():
+    # three periods with their own gain: one weight, or one h-map per period
+    real = RealSky(NSIDE, seed=6)
+    sky, basis = real.sky(), Basis.iqu(hwp=False)
+    d = sy.sky_signal(sky)
+    gains = (0.01, -0.02, 0.03)
+    chunks = [random_samples(NSIDE, 12, seed=7 + k) for k in range(3)]
+    samples = tuple(np.concatenate([c[k] for c in chunks]) for k in range(3))
+    gain = np.concatenate([np.full(c[0].size, g) for c, g in zip(chunks, gains)])
+    tod = (1 + gain) * real.detector(samples[0], samples[1])
+    couples = couples_of([d], basis)
+    hm = HMaps.from_samples(NSIDE, *samples, couples=couples)
+    weighted = HMaps.from_samples(NSIDE, *samples, couples=couples, weights=gain)
+    by_weight = map_make([(hm, d), (weighted, d)], basis)
+    assert_solution(by_weight, tod, samples, basis, real.npix)
+    by_period = map_make(
+        [
+            (HMaps.from_samples(NSIDE, *c, couples=couples), (1 + g) * d)
+            for c, g in zip(chunks, gains)
+        ],
+        basis,
+    )
+    np.testing.assert_allclose(by_period.solution, by_weight.solution, atol=1e-12)

@@ -34,6 +34,11 @@ CHUNK = 262144
 
 def orientation_matrix(hmaps: HMaps, basis: Basis) -> np.ndarray:
     """Matrix ``A`` of the map-making system in every pixel, shape ``(npix, k, k)``."""
+    if hmaps.weighted:
+        raise ValueError(
+            "weighted orientation functions project a signal; the matrix of the "
+            "map-maker is that of the unweighted ones"
+        )
     full = basis.full
     w = basis.weights
     missing = sorted(
@@ -171,6 +176,22 @@ def map_make(data, basis: Basis, mask=None) -> MapMakingResult:
 
     Args:
         data: ``(HMaps, SignalModel)``, or a list of them, one per detector.
+            The amplitudes of the basis must mean the same for every detector
+            of a list: detectors with different polarization angles are given
+            in the frame of their polarizer (:meth:`.HMaps.rotate`, with
+            ``pol_angle_rad = 0`` in their models), not as models with
+            different ``pol_angle_rad`` on h-maps of the same frame, whose
+            polarizations would be summed with different phases.
+
+            A pair whose h-maps are weighted (``HMaps.from_samples(...,
+            weights=w)``, from the samples of one of the detectors) adds the
+            data ``w(t) d`` of its model ``d`` to that detector: it enters only
+            the right-hand side. The data ``sum_j w_j(t) d_j`` describe a gain
+            that changes with time (``w = g(t) - 1`` with the model of the
+            detector, for a drift, steps between periods of observation or a
+            modulation with the phase of the spin of a satellite) and the terms
+            proportional to the velocity of the scan
+            (:func:`sbm.systematics.scan_delay`), without approximation.
         basis: the components to solve for.
         mask: pixels to solve, among the observed pixels whose system is well
             conditioned (:func:`solvable`); all of these by default. To reproduce
@@ -181,6 +202,9 @@ def map_make(data, basis: Basis, mask=None) -> MapMakingResult:
         :class:`MapMakingResult`; the pixels that are not solved are ``NaN``.
     """
     pairs = _as_pairs(data)
+    plain = [pair for pair in pairs if not pair[0].weighted]
+    if not plain:
+        raise ValueError("map_make needs the unweighted h-maps of a detector")
     if len(pairs) == 1:
         hmaps, model = pairs[0]
         a = orientation_matrix(hmaps, basis)
@@ -193,9 +217,10 @@ def map_make(data, basis: Basis, mask=None) -> MapMakingResult:
         hits = np.zeros(npix)
         for hmaps, model in pairs:
             weight = hmaps.hits
-            a += weight[:, None, None] * orientation_matrix(hmaps, basis)
             b += weight[:, None] * _rhs(hmaps, model, basis)
-            hits = hits + hmaps.hits
+            if not hmaps.weighted:
+                a += weight[:, None, None] * orientation_matrix(hmaps, basis)
+                hits = hits + hmaps.hits
     mask = _selection(a, hits, mask)
     x = _solve(a, b, mask)
     unsolved = mask & np.any(np.isnan(x), axis=1)
@@ -216,7 +241,7 @@ class MapMaker:
     arguments, up to rounding errors.
 
     Args:
-        hmaps: the h-maps of the detector.
+        hmaps: the h-maps of the detector (not weighted ones).
         basis: the components to solve for.
         mask: pixels to solve, as in :func:`map_make`.
         chunk: number of pixels whose condition number and inverse are computed
