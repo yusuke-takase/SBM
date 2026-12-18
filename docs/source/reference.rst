@@ -34,6 +34,9 @@ Systematics
    sbm.systematics.hwp_wedge
    sbm.systematics.hwp_ip
    sbm.systematics.hwp_mueller
+   sbm.systematics.hwp_synchronous_signal
+   sbm.systematics.hwp_synchronous_gain
+   sbm.systematics.hwp_angle_error
    sbm.systematics.polarization_angle
    sbm.systematics.beam
    sbm.systematics.systematic

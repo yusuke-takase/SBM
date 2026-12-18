@@ -17,7 +17,9 @@ The modules follow the path of the signal through the instrument:
 * :mod:`~sbm.systematics.pointing`: :func:`diff_pointing`, :func:`abs_pointing`,
   :func:`hwp_wedge`;
 * :mod:`~sbm.systematics.optics`: :func:`beam`;
-* :mod:`~sbm.systematics.hwp`: :func:`hwp_mueller`, :func:`hwp_ip`;
+* :mod:`~sbm.systematics.hwp`: :func:`hwp_synchronous_signal`,
+  :func:`hwp_synchronous_gain`, :func:`hwp_angle_error`, :func:`hwp_ip`,
+  :func:`hwp_mueller`;
 * :mod:`~sbm.systematics.detector`: :func:`diff_gain`, :func:`bandpass_mismatch`,
   :func:`polarization_angle`.
 
@@ -33,7 +35,14 @@ from ._registry import ALL, DATA, systematic
 from .sky import sky_signal
 from .pointing import abs_pointing, diff_pointing, hwp_wedge
 from .optics import beam
-from .hwp import IDEAL_HWP, hwp_ip, hwp_mueller
+from .hwp import (
+    IDEAL_HWP,
+    hwp_angle_error,
+    hwp_ip,
+    hwp_mueller,
+    hwp_synchronous_gain,
+    hwp_synchronous_signal,
+)
 from .detector import bandpass_mismatch, diff_gain, polarization_angle
 
 __all__ = [
@@ -45,8 +54,11 @@ __all__ = [
     "beam",
     "diff_gain",
     "diff_pointing",
+    "hwp_angle_error",
     "hwp_ip",
     "hwp_mueller",
+    "hwp_synchronous_gain",
+    "hwp_synchronous_signal",
     "hwp_wedge",
     "polarization_angle",
     "sky_signal",
