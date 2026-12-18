@@ -7,7 +7,7 @@ map-maker solves for the components of a :class:`Basis` in every pixel
 (:func:`map_make`).
 """
 
-from . import beam, conventions, spin, systematics
+from . import bandpass, beam, conventions, spin, systematics
 from .basis import Basis
 from .harmonics import SphericalHarmonics
 from .hmaps import HMaps
@@ -44,6 +44,7 @@ __all__ = [
     "SpinComponent",
     "__author__",
     "__version__",
+    "bandpass",
     "beam",
     "c2d",
     "conventions",

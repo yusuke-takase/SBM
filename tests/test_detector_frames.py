@@ -176,3 +176,29 @@ def test_an_orthogonal_pair_cancels_the_unpolarized_4f_signal_only():
     assert single > 1e-2 and pair < 1e-12
     pair, single = leak("polarized")
     assert single > 1e-2 and pair > 1e-2
+
+
+def test_the_up_converted_2f_line_cancels_for_equal_nonlinearities():
+    # g1 A_2^2 cos^2 2(phi - xi) has a 4f term with the same sign for the two
+    # detectors of an orthogonal pair: it cancels for equal g1 and remains in
+    # proportion to their difference
+    npix = 12 * NSIDE**2
+    basis, xi, g1 = Basis.iqu(hwp=True), 0.2, -0.05
+    samples = random_samples(NSIDE, 8, seed=9)
+    lines = [
+        sy.hwp_synchronous_signal(npix, polarized={2: 0.8}, pol_angle_rad=a)
+        for a in (xi, xi + np.pi / 2)
+    ]
+    hm = HMaps.from_samples(
+        NSIDE, *samples, couples=couples_of(lines[0] + lines[0] * lines[0], basis)
+    )
+    linear = _pair_solution(lines, hm, xi, basis)  # the 2f line itself does not cancel
+
+    def change(g1_t, g1_b):
+        models = [d + sy.nonlinear_response(d, g) for d, g in zip(lines, (g1_t, g1_b))]
+        return np.max(np.abs(_pair_solution(models, hm, xi, basis) - linear))
+
+    assert change(g1, g1) < 1e-12
+    difference = change(g1, 0.5 * g1)
+    assert difference > 1e-3
+    np.testing.assert_allclose(change(g1, 0.0), 2 * difference, rtol=1e-9)

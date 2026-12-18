@@ -32,15 +32,17 @@ diff pointing with the templates :math:`(1,0), (3,0)` needs :math:`n` up to 7.
 Effects on the complete signal
 ------------------------------
 
-:func:`~sbm.systematics.hwp_synchronous_gain` and
-:func:`~sbm.systematics.hwp_angle_error` take the complete linear model of the
+:func:`~sbm.systematics.nonlinear_response`,
+:func:`~sbm.systematics.hwp_synchronous_gain`,
+:func:`~sbm.systematics.hwp_angle_error` and
+:func:`~sbm.systematics.filter_response` take the complete linear model of the
 detector instead of the sky, because they act on everything that reaches the
 detector: the sky signal, the HWP-synchronous signal
 (:func:`~sbm.systematics.hwp_synchronous_signal`) and the other systematics.
 Build that model first and add the perturbation they return::
 
     d = sy.sky_signal(sky, hwp=True) + sy.hwp_synchronous_signal(sky.npix, polarized={2: a2})
-    model = d + sy.hwp_synchronous_gain(d, {4: g4})
+    model = d + sy.nonlinear_response(d, g1)
 
 Several detectors
 -----------------
@@ -74,4 +76,18 @@ are projected with weighted orientation functions,
 pair of the detector; they enter only its right-hand side. This holds without
 approximation for a gain that drifts, that differs between periods of
 observation or that follows the phase of the spin of a satellite
-(``w = g(t) - 1`` with the model of the detector).
+(``w = g(t) - 1`` with the model of the detector), and for the terms of
+:func:`~sbm.systematics.scan_delay` when the velocity of the scan changes
+(the weights are its two components in the frame of the detector and the rate
+of the crossing angle, with the models of unit velocity and unit rate).
+
+Frequency bands
+---------------
+
+The response of the instrument within a band is averaged with the spectrum of
+each component of the sky, and the models of the components are summed
+(:mod:`sbm.bandpass`): :func:`~sbm.bandpass.band_average` for the quantities
+in which the data are linear (the harmonics of a Mueller matrix, the
+coefficients of a beam), :func:`~sbm.bandpass.effective_polarization_angle`
+for a polarization angle, whose average is an angle and a polarization
+efficiency.

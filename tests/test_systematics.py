@@ -293,6 +293,46 @@ def cases():
     linear = single_hwp_xi + hwpss
     add(sy.hwp_synchronous_signal, "hwp_synchronous_signal", True, linear, linear_tod)
 
+    # non-linear response of the complete linear signal
+    g1, g2 = -0.05, 0.02
+    add(
+        sy.nonlinear_response,
+        "nonlinear_response-hwp",
+        True,
+        linear + sy.nonlinear_response(linear, g1, g2),
+        lambda px, ps, ph: (
+            lambda d: d + g1 * d**2 + g2 * d**3
+        )(linear_tod(px, ps, ph)),
+    )
+    add(
+        sy.nonlinear_response,
+        "nonlinear_response-single",
+        False,
+        single + sy.nonlinear_response(single, g1),
+        lambda px, ps, ph: (lambda d: d + g1 * d**2)(real.detector(px, ps)),
+    )
+    # a pair difference: each detector has its own coefficient
+    d_t = sy.sky_signal(sky, pol_angle_rad=xi)
+    d_b = sy.sky_signal(sky, pol_angle_rad=xi + np.pi / 2)
+    g1_b = 0.03
+    add(
+        sy.nonlinear_response,
+        "nonlinear_response-pair",
+        False,
+        0.5
+        * (
+            (d_t + sy.nonlinear_response(d_t, g1))
+            - (d_b + sy.nonlinear_response(d_b, g1_b))
+        ),
+        lambda px, ps, ph: (
+            (lambda d: d + g1 * d**2)(lbs_polarizer_tod(real, px, ps + xi))
+            - (lambda d: d + g1_b * d**2)(
+                lbs_polarizer_tod(real, px, ps + xi + np.pi / 2)
+            )
+        )
+        / 2,
+    )
+
     # gain synchronous with the HWP
     gains = {0: 0.01, 1: 0.02 * np.exp(0.3j), 2: 0.03 * np.exp(-0.7j), 4: 0.015 * np.exp(1.1j)}
     add(
@@ -340,6 +380,92 @@ def cases():
         ),
     )
 
+    # a single-pole filter: each harmonic k of the HWP angle is at the frequency
+    # k f_hwp, where the filter has the gain 1 / sqrt(1 + w^2) and the phase lag
+    # atan(w), with w = 2 pi k f_hwp tau
+    tau, tau_assumed, f_hwp = 5e-3, 4e-3, 1.3
+
+    def pole(t):
+        return lambda f: 1.0 / (1.0 + 2j * np.pi * f * t)
+
+    def filtered_tod(px, ps, ph, lag_gain):
+        def lagged(harmonics):
+            out = {}
+            for k, a in harmonics.items():
+                lag, gain = lag_gain(abs(k))
+                out[k] = a * gain * np.exp(-1j * np.sign(k) * lag)
+            return out
+
+        lag, gain = lag_gain(4)
+        return (
+            real.x["I"][px]
+            + gain * lbs_polarization_tod(real, px, 2 * ph - xi + ps - lag / 2)
+            + harmonics_tod(ph, lagged(unpolarized))
+            + harmonics_tod(ph, lagged(polarized), -2 * xi)
+        )
+
+    def true_filter(k):
+        w = 2 * np.pi * k * f_hwp * tau
+        return np.arctan(w), 1 / np.sqrt(1 + w**2)
+
+    def ratio_of_filters(k):
+        w, w_a = 2 * np.pi * k * f_hwp * tau, 2 * np.pi * k * f_hwp * tau_assumed
+        return np.arctan(w) - np.arctan(w_a), np.sqrt((1 + w_a**2) / (1 + w**2))
+
+    add(
+        sy.filter_response,
+        "filter_response",
+        True,
+        linear + sy.filter_response(linear, pole(tau), f_hwp),
+        lambda px, ps, ph: filtered_tod(px, ps, ph, true_filter),
+    )
+    add(
+        sy.filter_response,
+        "filter_response-assumed",
+        True,
+        linear + sy.filter_response(linear, pole(tau), f_hwp, assumed=pole(tau_assumed)),
+        lambda px, ps, ph: filtered_tod(px, ps, ph, ratio_of_filters),
+    )
+    add(
+        sy.filter_response,
+        "filter_response-no-hwp",
+        False,
+        single + sy.filter_response(single, lambda f: 0.97 / (1.0 + 2j * np.pi * f * tau), 0.0),
+        lambda px, ps, ph: 0.97 * real.detector(px, ps),
+    )
+
+    # polarization efficiency
+    eta, eta_b = 0.93, 0.97
+    add(
+        sy.polarization_efficiency,
+        "polarization_efficiency-single",
+        False,
+        sy.sky_signal(sky, pol_angle_rad=xi)
+        + sy.polarization_efficiency(sky, eta, pol_angle_rad=xi),
+        lambda px, ps, ph: real.x["I"][px]
+        + eta * lbs_polarization_tod(real, px, ps + xi),
+    )
+    add(
+        sy.polarization_efficiency,
+        "polarization_efficiency-hwp",
+        True,
+        single_hwp_xi + sy.polarization_efficiency(sky, eta, hwp=True, pol_angle_rad=xi),
+        lambda px, ps, ph: real.x["I"][px]
+        + eta * lbs_polarization_tod(real, px, 2 * ph - xi + ps),
+    )
+    add(
+        sy.polarization_efficiency,
+        "polarization_efficiency-pair",
+        False,
+        sy.sky_signal(sky, pair_difference=True, pol_angle_rad=xi)
+        + sy.polarization_efficiency(sky, eta, pol_angle_rad=xi, eta_b=eta_b),
+        lambda px, ps, ph: (
+            eta * lbs_polarization_tod(real, px, ps + xi)
+            - eta_b * lbs_polarization_tod(real, px, ps + xi + np.pi / 2)
+        )
+        / 2,
+    )
+
     # fixed Mueller matrices before and after the HWP, and a general detector
     pre = np.eye(4) + 0.03 * rng.standard_normal((4, 4))
     post = np.eye(4) + 0.03 * rng.standard_normal((4, 4))
@@ -364,6 +490,26 @@ def cases():
         lambda px, ps, ph: lbs_mueller_tod(
             real, px, ps, ph, harmonics, pre=pre, post=post, detector=response
         ),
+    )
+
+    # bandpass mismatch with polarized components: each component is seen with
+    # the gains 1 + gamma_t and 1 + gamma_b by the two detectors
+    reals = [RealSky(NSIDE, seed=20 + k) for k in range(2)]
+    skies = [r.sky() for r in reals]
+    polarized_bandpass = (
+        pair
+        + sum(sy.sky_signal(s, pair_difference=True) for s in skies)
+        + sy.bandpass_mismatch(
+            [s.i for s in skies], gamma_t, gamma_b, polarization=[s.p for s in skies]
+        )
+    )
+    add(
+        sy.bandpass_mismatch,
+        "bandpass_mismatch-polarization",
+        False,
+        polarized_bandpass,
+        lambda px, ps, ph: _pair(real, px, ps)
+        + sum(_pair(r, px, ps, gt, gb) for r, gt, gb in zip(reals, gamma_t, gamma_b)),
     )
 
     # start of the example of docs/source/adding_systematics.rst
@@ -422,6 +568,62 @@ def cases():
             ]
         ),
     )
+    # delay along the scan by a filter. The polarization is the envelope
+    # z = P e^{-2i psi_pol} times the carrier of the HWP; a filter of response H at
+    # the frequency f_c of the carrier gives H (z - tau_c dz/dt), with
+    # tau_c = (i / 2 pi) H'(f_c) / H, and the intensity I - tau_0 dI/dt. dz/dt is
+    # written with the gradient of the sky along the scan and the rate of psi.
+    speed, direction, psi_rate = 0.02, 0.7, 0.3
+
+    def delayed_tod(px, ps, ph, hwp, h_and_lag):
+        alpha = ps + direction
+        vx, vy = speed * np.cos(alpha), speed * np.sin(alpha)
+
+        def rate(s):  # d/dt along the scan
+            return vx * real.d[s, "x"][px] + vy * real.d[s, "y"][px]
+
+        h_0, lag_0 = h_and_lag(0.0)
+        f_c = -4 * f_hwp if hwp else 0.0  # the carrier is e^{-4i phi}
+        h_c, lag_c = h_and_lag(f_c)
+        polarizer = ps - xi if hwp else ps + xi
+        factor = np.exp(-2j * polarizer)
+        z = (real.x["Q"][px] + 1j * real.x["U"][px]) * factor
+        dz = (rate("Q") + 1j * rate("U")) * factor - 2j * psi_rate * z
+        carrier = np.exp(-4j * ph) if hwp else 1.0
+        return np.real(h_0 * (real.x["I"][px] - lag_0 * rate("I"))) + np.real(
+            h_c * (z - lag_c * dz) * carrier
+        )
+
+    def pole_and_lag(f):  # single pole: tau_c = tau H
+        h = 1.0 / (1.0 + 2j * np.pi * f * tau)
+        return h, tau * h
+
+    def offset_and_lag(f):  # pure delay of 3 ms
+        return np.exp(-2j * np.pi * f * 3e-3), 3e-3
+
+    for name, hwp, h_and_lag in (
+        ("scan_delay-hwp", True, pole_and_lag),
+        ("scan_delay-single", False, pole_and_lag),
+        ("scan_delay-timing-offset", True, offset_and_lag),
+    ):
+        base = sy.sky_signal(sky, hwp=hwp, pol_angle_rad=xi)
+
+        def filt(f, h_and_lag=h_and_lag):
+            return h_and_lag(f)[0]
+
+        add(
+            sy.scan_delay,
+            name,
+            hwp,
+            base
+            + sy.filter_response(base, filt, f_hwp if hwp else 0.0)
+            + sy.scan_delay(
+                sky, filt, f_hwp, speed, direction, psi_rate, hwp=hwp, pol_angle_rad=xi
+            ),
+            lambda px, ps, ph, hwp=hwp, h_and_lag=h_and_lag: delayed_tod(
+                px, ps, ph, hwp, h_and_lag
+            ),
+        )
     return out
 
 
@@ -504,6 +706,10 @@ def test_all_follows_the_path_of_the_signal():
         "diff_gain",
         "bandpass_mismatch",
         "polarization_angle",
+        "polarization_efficiency",
+        "nonlinear_response",
+        "filter_response",
+        "scan_delay",
     ]
 
 
@@ -706,6 +912,11 @@ def test_perturbations_vanish_at_zero_error():
         sy.hwp_synchronous_gain(d, {}),
         sy.hwp_angle_error(d),
         sy.hwp_angle_error(d, {0: 0.0, 2: 0.0}),
+        sy.nonlinear_response(d, 0.0),
+        sy.filter_response(d, lambda f: 1.0, 1.0),
+        sy.filter_response(d, lambda f: 1 / (1 + 0.1j * f), 1.0, lambda f: 1 / (1 + 0.1j * f)),
+        sy.polarization_efficiency(sky, 1.0, hwp=True),
+        sy.polarization_efficiency(sky, 1.0, eta_b=1.0),
         sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, pre=np.eye(4), post=np.eye(4)),
     ):
         _assert_same_model(perturbation, zero)
@@ -722,10 +933,16 @@ def test_invalid_arguments_raise():
         sy.hwp_synchronous_gain(d, {1.5: 0.1})
     with pytest.raises(ValueError, match="real"):
         sy.hwp_angle_error(d, {0: 0.1j})
+    with pytest.raises(ValueError, match="without HWP"):
+        sy.polarization_efficiency(sky, 0.9, hwp=True, eta_b=0.8)
+    with pytest.raises(ValueError, match="zero frequency"):
+        sy.filter_response(d, lambda f: 1j, 1.0)
     with pytest.raises(ValueError, match="4x4"):
         sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, pre=np.eye(3))
     with pytest.raises(ValueError, match="four"):
         sy.hwp_mueller(sky, {0: sy.IDEAL_HWP}, detector=[1.0, 1.0, 0.0])
+    with pytest.raises(ValueError, match="same length"):
+        sy.bandpass_mismatch([sky.i], [0.1], [0.2], polarization=[sky.p, sky.p])
 
 
 def test_a_constant_hwp_angle_offset_rotates_the_polarization():
@@ -782,13 +999,41 @@ def test_fixed_matrices_are_an_effective_hwp_matrix():
 
 def test_limits_of_the_fixed_matrices_and_of_the_detector_response():
     sky = RealSky(NSIDE, seed=35).sky()
-    xi, delta = 0.3, 0.07
+    xi, delta, eta = 0.3, 0.07, 0.94
     ideal = {0: sy.IDEAL_HWP}
     # a rotation after the HWP is an error on the polarization angle of the detector
     _assert_same_model(
         sy.hwp_mueller(sky, ideal, pol_angle_rad=xi, post=lbs_rotation(delta)),
         sy.sky_signal(sky, hwp=True, pol_angle_rad=xi + delta)
         - sy.sky_signal(sky, hwp=True, pol_angle_rad=xi),
+    )
+    # a depolarization after the HWP, or in the response of the detector, is a
+    # polarization efficiency
+    efficiency = sy.polarization_efficiency(sky, eta, hwp=True, pol_angle_rad=xi)
+    _assert_same_model(
+        sy.hwp_mueller(sky, ideal, pol_angle_rad=xi, post=np.diag([1, eta, eta, eta])),
+        efficiency,
+    )
+    response = [1.0, eta * np.cos(2 * xi), eta * np.sin(2 * xi), 0.0]
+    _assert_same_model(
+        sy.hwp_mueller(sky, ideal, pol_angle_rad=xi, detector=response), efficiency
+    )
+    # a cross-polar leakage epsilon: the gain 1 + epsilon and the efficiency
+    # (1 - epsilon) / (1 + epsilon)
+    eps = 0.02
+    leaky = np.array([1.0, np.cos(2 * xi), np.sin(2 * xi), 0.0]) + eps * np.array(
+        [1.0, -np.cos(2 * xi), -np.sin(2 * xi), 0.0]
+    )
+    full = sy.sky_signal(sky, hwp=True, pol_angle_rad=xi)
+    _assert_same_model(
+        full + sy.hwp_mueller(sky, ideal, pol_angle_rad=xi, detector=leaky),
+        (1 + eps)
+        * (
+            full
+            + sy.polarization_efficiency(
+                sky, (1 - eps) / (1 + eps), hwp=True, pol_angle_rad=xi
+            )
+        ),
     )
 
 

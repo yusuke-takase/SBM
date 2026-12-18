@@ -139,11 +139,12 @@ Other kinds of systematics
   harmonics ``m``), as :func:`~sbm.systematics.hwp_synchronous_signal` builds
   them.
 * **Effects on the complete signal**: the product of two models is the model of
-  the product of their signals, so ``d + beta d**2`` is ``d + beta * (d * d)``
-  for a model ``d`` that includes the sky and the other systematics. The
-  functions that take a model instead of a sky
-  (:func:`~sbm.systematics.hwp_synchronous_gain`,
-  :func:`~sbm.systematics.hwp_angle_error`) act in the same way on everything
+  the product of their signals, so a non-linear response ``d + g1 d**2`` is
+  ``d + g1 * (d * d)`` for a model ``d`` that includes the sky and the other
+  systematics (:func:`~sbm.systematics.nonlinear_response`). The functions that
+  take a model instead of a sky (:func:`~sbm.systematics.hwp_synchronous_gain`,
+  :func:`~sbm.systematics.hwp_angle_error`,
+  :func:`~sbm.systematics.filter_response`) act in the same way on everything
   that is in it.
 * **The HWP**: non-idealities of its Mueller matrix, constant or varying with the
   HWP angle, are harmonics of :func:`~sbm.systematics.hwp_mueller`.
